@@ -1,0 +1,147 @@
+name: Build & Release
+
+# Every push and pull request is built and self-tested on Windows.
+# On main, when the <Version> in Directory.Build.props has no release yet,
+# the release vX.Y.Z is created automatically with the exe, install.ps1 and SHA256SUMS.txt.
+
+on:
+  push:
+    branches: [main]
+    paths-ignore: ['**.md', 'docs/**', 'LICENSE']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: Build (Windows)
+    runs-on: windows-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 8.0.x
+
+      - name: Read version
+        id: version
+        shell: pwsh
+        run: |
+          $version = ([xml](Get-Content Directory.Build.props)).Project.PropertyGroup.Version | Where-Object { $_ } | Select-Object -First 1
+          if ($version -notmatch '^\d+\.\d+\.\d+$') { throw "Invalid <Version> '$version' in Directory.Build.props" }
+          "version=$version" >> $env:GITHUB_OUTPUT
+          Write-Host "Version $version"
+
+      - name: Build
+        run: dotnet build src/KlimBatteryTray/KlimBatteryTray.csproj -c Release --nologo
+
+      - name: Self-test
+        shell: pwsh
+        run: |
+          $exe = 'src/KlimBatteryTray/bin/Release/net48/KlimBatteryTray.exe'
+          $p = Start-Process -FilePath $exe -ArgumentList '--self-test' -NoNewWindow -Wait -PassThru `
+                             -RedirectStandardOutput selftest.txt
+          Get-Content selftest.txt
+          if ($p.ExitCode -ne 0) { throw "Self-test failed (exit code $($p.ExitCode))" }
+
+      - name: Check exe version
+        shell: pwsh
+        run: |
+          $exe = 'src/KlimBatteryTray/bin/Release/net48/KlimBatteryTray.exe'
+          $info = (Get-Item $exe).VersionInfo
+          Write-Host "FileVersion $($info.FileVersion) / ProductVersion $($info.ProductVersion)"
+          if ($info.ProductVersion -ne '${{ steps.version.outputs.version }}') { throw 'Product version mismatch' }
+
+      - name: Check install.ps1 syntax
+        shell: pwsh
+        run: |
+          $errors = $null
+          [System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path install.ps1), [ref]$null, [ref]$errors) | Out-Null
+          if ($errors) { $errors | ForEach-Object { Write-Error $_.ToString() }; throw 'install.ps1 has syntax errors' }
+          powershell.exe -NoProfile -Command "`$e=`$null; [System.Management.Automation.Language.Parser]::ParseFile('$((Resolve-Path install.ps1))',[ref]`$null,[ref]`$e) | Out-Null; if (`$e) { exit 1 }"
+          if ($LASTEXITCODE -ne 0) { throw 'install.ps1 does not parse in Windows PowerShell 5.1' }
+
+      - name: Package
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory dist | Out-Null
+          Copy-Item src/KlimBatteryTray/bin/Release/net48/KlimBatteryTray.exe dist/
+          Copy-Item install.ps1 dist/
+          $lines = Get-ChildItem dist -File | Sort-Object Name | ForEach-Object {
+            "{0}  {1}" -f (Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant(), $_.Name
+          }
+          [IO.File]::WriteAllText((Join-Path $PWD 'dist/SHA256SUMS.txt'), (($lines -join "`n") + "`n"))
+          Get-Content dist/SHA256SUMS.txt
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: KlimBatteryTray-${{ steps.version.outputs.version }}
+          path: dist/
+          if-no-files-found: error
+
+  release:
+    name: Release
+    needs: build
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      VERSION: ${{ needs.build.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Skip if this version is already released
+        id: check
+        run: |
+          if gh release view "v$VERSION" >/dev/null 2>&1; then
+            echo "Release v$VERSION already exists: nothing to publish."
+            echo "exists=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "exists=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - uses: actions/download-artifact@v4
+        if: steps.check.outputs.exists == 'false'
+        with:
+          name: KlimBatteryTray-${{ env.VERSION }}
+          path: dist
+
+      - name: Release notes from CHANGELOG.md
+        if: steps.check.outputs.exists == 'false'
+        run: |
+          awk -v v="$VERSION" '
+            $0 ~ "^## \\[?" v "\\]?" { found = 1; next }
+            found && /^## / { exit }
+            found { print }
+          ' CHANGELOG.md > notes.md
+          {
+            echo
+            echo "### Install or update"
+            echo
+            echo 'In PowerShell:'
+            echo
+            echo '```powershell'
+            echo "irm https://github.com/${GITHUB_REPOSITORY}/releases/latest/download/install.ps1 | iex"
+            echo '```'
+            echo
+            echo 'Or download `KlimBatteryTray.exe` below and double-click it.'
+          } >> notes.md
+          cat notes.md
+
+      - name: Create release
+        if: steps.check.outputs.exists == 'false'
+        run: |
+          gh release create "v$VERSION" dist/* \
+            --title "v$VERSION" \
+            --notes-file notes.md \
+            --target "$GITHUB_SHA"

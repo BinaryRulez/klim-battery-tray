@@ -1,0 +1,15 @@
+<Project>
+  <!--
+    Single source of truth for the version number.
+    Bump it on main: the "Build & Release" workflow builds, tags vX.Y.Z and publishes the release.
+  -->
+  <PropertyGroup>
+    <Version>1.0.0</Version>
+    <Authors>BinaryRulez</Authors>
+    <Company>BinaryRulez</Company>
+    <Product>KLIM Battery Tray</Product>
+    <Copyright>Copyright © 2026 BinaryRulez</Copyright>
+    <RepositoryUrl>https://github.com/BinaryRulez/klim-battery-tray</RepositoryUrl>
+    <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
+  </PropertyGroup>
+</Project>
