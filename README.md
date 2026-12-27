@@ -53,7 +53,8 @@ Right-click the icon:
 | Refresh now | Reads the battery immediately (double-click does the same). |
 | Refresh interval: N s… | Free-text number of seconds between readings (2 – 86400). Remembered. |
 | Language | System default, English or Français. Remembered. |
-| Check for updates / Install update vX.Y.Z | Checks GitHub Releases; installs the update in one click. |
+| Check for updates | Checks GitHub Releases. Click the notification to install the update. |
+| Install update X.Y.Z | The same, later. Only there when an update has been found. |
 | Check for updates automatically | Daily check, with a notification when a new version is out. On by default. |
 | Diagnostic… | Lists all HID devices and what each battery reader sees (opens in Notepad). |
 | Open configuration file | Advanced settings (`config.ini`), see below. |
@@ -65,7 +66,7 @@ the last known level stays displayed (marked *last known*) for up to 3 hours.
 
 ## Update
 
-- From the tray menu: **Install update vX.Y.Z**, or
+- From the tray menu: **Install update X.Y.Z**, or
 - run the install command again, or
 - download the new exe and double-click it.
 

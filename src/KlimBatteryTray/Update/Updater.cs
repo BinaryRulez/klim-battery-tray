@@ -4,7 +4,7 @@ using System.IO;
 using System.Net;
 using System.Security.Cryptography;
 using System.Text;
-using System.Threading.Tasks;
+using KlimBatteryTray.Localization;
 
 namespace KlimBatteryTray.Update
 {
@@ -28,8 +28,8 @@ namespace KlimBatteryTray.Update
             ServicePointManager.SecurityProtocol |= SecurityProtocolType.Tls12;
         }
 
-        /// <summary>Returns the latest published release (any version).</summary>
-        public static Task<Release> GetLatestAsync() => Task.Run(() =>
+        /// <summary>Returns the latest published release (any version), or null if there is none.</summary>
+        public static Release GetLatest()
         {
             var request = (HttpWebRequest)WebRequest.Create(ReleasesUrl + "/latest");
             request.Method = "HEAD";
@@ -40,18 +40,18 @@ namespace KlimBatteryTray.Update
             {
                 string location = response.Headers[HttpResponseHeader.Location] ?? "";
                 int i = location.LastIndexOf("/tag/", StringComparison.Ordinal);
-                if (i < 0) throw new InvalidOperationException("no published release yet");
+                if (i < 0) return null;
                 string tag = Uri.UnescapeDataString(location.Substring(i + 5));
                 if (!TryParseVersion(tag, out Version version))
                     throw new InvalidOperationException("unexpected release tag " + tag);
                 return new Release { Tag = tag, Version = version };
             }
-        });
+        }
 
         public static bool IsNewer(Release release) => release != null && release.Version > AppInfo.Version;
 
         /// <summary>Downloads the release, verifies its SHA-256 and starts it with --update.</summary>
-        public static Task DownloadAndRunAsync(Release release) => Task.Run(() =>
+        public static void DownloadAndRun(Release release)
         {
             string dir = Path.Combine(Path.GetTempPath(), AppInfo.Id + "-update");
             Directory.CreateDirectory(dir);
@@ -67,16 +67,12 @@ namespace KlimBatteryTray.Update
                 if (expected == null || !string.Equals(expected, Sha256(exe), StringComparison.OrdinalIgnoreCase))
                 {
                     File.Delete(exe);
-                    throw new ChecksumException();
+                    throw new InvalidDataException(Strings.T("update.badchecksum"));
                 }
             }
 
             Log.Info($"Starting update to {release.Tag}");
             Process.Start(new ProcessStartInfo(exe, "--update") { UseShellExecute = false, WorkingDirectory = dir });
-        });
-
-        public sealed class ChecksumException : Exception
-        {
         }
 
         internal static bool TryParseVersion(string tag, out Version version)
