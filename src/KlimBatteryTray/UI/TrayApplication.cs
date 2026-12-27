@@ -2,6 +2,7 @@ using System;
 using System.Diagnostics;
 using System.Threading.Tasks;
 using System.Windows.Forms;
+using BinaryRulez;
 using KlimBatteryTray.Battery;
 using KlimBatteryTray.Config;
 using KlimBatteryTray.Diagnostics;
@@ -42,7 +43,6 @@ namespace KlimBatteryTray.UI
         private readonly ToolStripMenuItem miInterval = new ToolStripMenuItem();
         private readonly ToolStripMenuItem miLanguage = new ToolStripMenuItem();
         private readonly ToolStripMenuItem miLanguageSystem = new ToolStripMenuItem { Tag = "" };
-        private readonly ToolStripMenuItem miUpdate = new ToolStripMenuItem();
         private readonly ToolStripMenuItem miAutoUpdate = new ToolStripMenuItem();
         private readonly ToolStripMenuItem miDiagnostic = new ToolStripMenuItem();
         private readonly ToolStripMenuItem miConfig = new ToolStripMenuItem();
@@ -64,14 +64,14 @@ namespace KlimBatteryTray.UI
         private int demoIndex;
         private bool exiting;
         private IntervalDialog intervalDialog;
-        private Updater.Release pendingRelease;
-        private bool updateBusy;
+        private readonly UpdateMenu updates;
 
         public TrayApplication(TrayOptions options, SingleInstance instance)
         {
             this.options = options;
             this.instance = instance;
 
+            updates = new UpdateMenu(notify, AppInfo.DisplayName, AppInfo.Version, FindUpdate, () => CurrentLanguage == "fr") { LogError = Log.Error };
             BuildMenu();
             notify.ContextMenuStrip = menu;
             notify.DoubleClick += (s, e) => RefreshBattery();
@@ -127,7 +127,6 @@ namespace KlimBatteryTray.UI
                 miLanguage.DropDownItems.Add(item);
             }
 
-            miUpdate.Click += async (s, e) => await OnUpdateClickAsync();
             miAutoUpdate.Click += (s, e) =>
             {
                 Settings.AutoCheckUpdates = !Settings.AutoCheckUpdates;
@@ -142,12 +141,13 @@ namespace KlimBatteryTray.UI
             {
                 miVersion, miStatus, new ToolStripSeparator(),
                 miRefresh, miInterval, miLanguage, new ToolStripSeparator(),
-                miUpdate, miAutoUpdate, miDiagnostic, miConfig, miAbout, new ToolStripSeparator(),
-                miQuit,
             });
-
-            bool test = options.IsTest;
-            miUpdate.Visible = miAutoUpdate.Visible = !test;
+            if (!options.IsTest)
+            {
+                updates.AddTo(menu.Items);
+                menu.Items.Add(miAutoUpdate);
+            }
+            menu.Items.AddRange(new ToolStripItem[] { miDiagnostic, miConfig, miAbout, new ToolStripSeparator(), miQuit });
         }
 
         /// <summary>(Re)applies every text after a language change.</summary>
@@ -161,9 +161,7 @@ namespace KlimBatteryTray.UI
             string choice = Settings.Language;
             foreach (ToolStripItem item in miLanguage.DropDownItems)
                 if (item is ToolStripMenuItem mi) mi.Checked = (string)mi.Tag == choice;
-            miUpdate.Text = pendingRelease != null
-                ? T("menu.update.install", pendingRelease.Version.ToString(3))
-                : T("menu.update.check");
+            updates.RefreshTexts();
             miAutoUpdate.Text = T("menu.update.auto");
             miAutoUpdate.Checked = Settings.AutoCheckUpdates;
             miDiagnostic.Text = T("menu.diagnostic");
@@ -306,71 +304,17 @@ namespace KlimBatteryTray.UI
 
         private async void AutoCheckForUpdate()
         {
-            if (!Settings.AutoCheckUpdates || updateBusy || pendingRelease != null) return;
+            if (!Settings.AutoCheckUpdates || updates.Available != null) return;
             if (DateTime.UtcNow - Settings.LastUpdateCheckUtc < UpdateCheckPeriod) return;
-            await CheckForUpdateAsync(interactive: false);
+            // An update that is waiting is looked up again at the next start, so that it comes back to the menu.
+            if (await updates.Search(false) && updates.Available == null) Settings.LastUpdateCheckUtc = DateTime.UtcNow;
         }
 
-        private async Task OnUpdateClickAsync()
+        private static AppUpdate FindUpdate()
         {
-            if (updateBusy) return;
-            if (pendingRelease != null) await InstallUpdateAsync(pendingRelease);
-            else await CheckForUpdateAsync(interactive: true);
-        }
-
-        private async Task CheckForUpdateAsync(bool interactive)
-        {
-            updateBusy = true;
-            try
-            {
-                var latest = await Updater.GetLatestAsync();
-                Settings.LastUpdateCheckUtc = DateTime.UtcNow;
-                if (Updater.IsNewer(latest))
-                {
-                    pendingRelease = latest;
-                    ApplyTexts();
-                    Balloon(T("update.available", latest.Version.ToString(3)));
-                    Log.Info($"Update available: {latest.Tag}");
-                }
-                else if (interactive)
-                {
-                    Balloon(T("update.none", AppInfo.VersionText));
-                }
-            }
-            catch (Exception ex)
-            {
-                Log.Error("Update check failed", ex);
-                if (interactive) Balloon(T("update.failed", ex.Message), ToolTipIcon.Warning);
-            }
-            finally
-            {
-                updateBusy = false;
-            }
-        }
-
-        private async Task InstallUpdateAsync(Updater.Release release)
-        {
-            updateBusy = true;
-            try
-            {
-                Balloon(T("update.downloading", release.Version.ToString(3)));
-                await Updater.DownloadAndRunAsync(release);
-                // The new version closes this instance through the quit event.
-            }
-            catch (Updater.ChecksumException)
-            {
-                Log.Error("Update rejected: checksum mismatch");
-                Balloon(T("update.badchecksum"), ToolTipIcon.Error);
-            }
-            catch (Exception ex)
-            {
-                Log.Error("Update failed", ex);
-                Balloon(T("update.installfailed", ex.Message), ToolTipIcon.Error);
-            }
-            finally
-            {
-                updateBusy = false;
-            }
+            var latest = Updater.GetLatest();
+            // The new version closes this instance through the quit event.
+            return Updater.IsNewer(latest) ? new AppUpdate(latest.Version, () => Updater.DownloadAndRun(latest)) : null;
         }
 
         // ------------------------------------------------------------------ tools
@@ -408,7 +352,7 @@ namespace KlimBatteryTray.UI
 
         private void Balloon(string text, ToolTipIcon icon = ToolTipIcon.Info)
         {
-            if (!exiting) notify.ShowBalloonTip(5000, AppInfo.DisplayName, text, icon);
+            if (!exiting) updates.Notify(AppInfo.DisplayName, text, icon);
         }
 
         // ------------------------------------------------------------------ exit
@@ -443,6 +387,7 @@ namespace KlimBatteryTray.UI
                 quitTimer.Dispose();
                 updateTimer.Dispose();
                 notify.Dispose();
+                updates.Dispose();
                 menu.Dispose();
                 icons.Dispose();
             }
