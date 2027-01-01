@@ -1,44 +1,52 @@
 name: Build & Release
 
-# Every push and pull request is built and self-tested on Windows.
-# On main, when the <Version> in Directory.Build.props has no release yet,
-# the release vX.Y.Z is created automatically with the exe, install.ps1 and SHA256SUMS.txt.
+# Pull request: a quick build and test. What passes is kept.
+# Merge: when Directory.Build.props holds a version that has no release yet, what the pull request has built and tested is published as it is (.github/plan.sh).
 
 on:
   push:
     branches: [main]
-    paths-ignore: ['**.md', 'docs/**', 'LICENSE']
   pull_request:
+    paths-ignore: ['**.md', 'docs/**', LICENSE]
   workflow_dispatch:
 
 permissions:
   contents: read
+  actions: read
+  pull-requests: read
 
 concurrency:
   group: build-${{ github.ref }}
-  cancel-in-progress: false
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  plan:
+    name: Plan
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.plan.outputs.version }}
+      publish: ${{ steps.plan.outputs.publish }}
+      run: ${{ steps.plan.outputs.run }}
+      todo: ${{ steps.plan.outputs.todo }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash .github/plan.sh Directory.Build.props release-windows
+
   build:
     name: Build (Windows)
+    needs: plan
+    if: contains(needs.plan.outputs.todo, 'release-windows')
     runs-on: windows-latest
-    outputs:
-      version: ${{ steps.version.outputs.version }}
     steps:
       - uses: actions/checkout@v6
 
       - uses: actions/setup-dotnet@v5
         with:
           dotnet-version: 8.0.x
-
-      - name: Read version
-        id: version
-        shell: pwsh
-        run: |
-          $version = ([xml](Get-Content Directory.Build.props)).Project.PropertyGroup.Version | Where-Object { $_ } | Select-Object -First 1
-          if ($version -notmatch '^\d+\.\d+\.\d+$') { throw "Invalid <Version> '$version' in Directory.Build.props" }
-          "version=$version" >> $env:GITHUB_OUTPUT
-          Write-Host "Version $version"
 
       - name: Build
         run: dotnet build src/KlimBatteryTray/KlimBatteryTray.csproj -c Release --nologo
@@ -58,7 +66,7 @@ jobs:
           $exe = 'src/KlimBatteryTray/bin/Release/net48/KlimBatteryTray.exe'
           $info = (Get-Item $exe).VersionInfo
           Write-Host "FileVersion $($info.FileVersion) / ProductVersion $($info.ProductVersion)"
-          if ($info.ProductVersion -ne '${{ steps.version.outputs.version }}') { throw 'Product version mismatch' }
+          if ($info.ProductVersion -ne '${{ needs.plan.outputs.version }}') { throw 'Product version mismatch' }
 
       - name: Check install.ps1 syntax
         shell: pwsh
@@ -83,20 +91,22 @@ jobs:
 
       - uses: actions/upload-artifact@v6
         with:
-          name: KlimBatteryTray-${{ steps.version.outputs.version }}
+          name: release-windows
           path: dist/
           if-no-files-found: error
 
   release:
     name: Release
-    needs: build
-    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    needs: [plan, build]
+    # The build is skipped when the pull request has done it.
+    if: "!cancelled() && !failure() && needs.plan.outputs.publish == 'true'"
     runs-on: ubuntu-latest
     permissions:
       contents: write
+      actions: read
     env:
       GH_TOKEN: ${{ github.token }}
-      VERSION: ${{ needs.build.outputs.version }}
+      VERSION: ${{ needs.plan.outputs.version }}
     steps:
       - uses: actions/checkout@v6
 
@@ -113,8 +123,10 @@ jobs:
       - uses: actions/download-artifact@v7
         if: steps.check.outputs.exists == 'false'
         with:
-          name: KlimBatteryTray-${{ env.VERSION }}
+          name: release-windows
           path: dist
+          run-id: ${{ contains(needs.plan.outputs.todo, 'release-windows') && github.run_id || needs.plan.outputs.run }}
+          github-token: ${{ github.token }}
 
       - name: Release notes from CHANGELOG.md
         if: steps.check.outputs.exists == 'false'
